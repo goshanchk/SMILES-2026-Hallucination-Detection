@@ -18,6 +18,7 @@ single entry point called from the notebook.
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 
 def aggregate(
@@ -45,14 +46,19 @@ def aggregate(
     # STUDENT: Replace or extend the aggregation below.
     # ------------------------------------------------------------------
 
-    # Default: last real token of the final transformer layer.
-    layer = hidden_states[-1]          # (seq_len, hidden_dim)
+    real_mask = attention_mask.bool()
+    real_positions = real_mask.nonzero(as_tuple=False).squeeze(-1)
 
-    # Find the index of the last real (non-padding) token.
-    real_positions = attention_mask.nonzero(as_tuple=False)  # (n_real, 1)
-    last_pos = int(real_positions[-1].item())                 # scalar index
+    n_last = min(100, real_positions.shape[0])
+    response_positions = real_positions[-n_last:]
 
-    feature = layer[last_pos]          # (hidden_dim,)
+    selected = hidden_states[1:]
+
+    response_tokens = selected[:, response_positions, :]
+    mean_pooled = response_tokens.mean(dim=1)
+    max_pooled = response_tokens.max(dim=1).values
+
+    feature = torch.cat([mean_pooled.reshape(-1), max_pooled.reshape(-1)])
 
     return feature
     # ------------------------------------------------------------------
@@ -85,8 +91,22 @@ def extract_geometric_features(
     # STUDENT: Replace or extend the geometric feature extraction below.
     # ------------------------------------------------------------------
 
-    # Placeholder: returns an empty tensor (no geometric features).
-    return torch.zeros(0)
+    real_mask = attention_mask.bool()
+    real_tokens_all = hidden_states[:, real_mask, :]   
+
+    layer_norms = real_tokens_all.norm(dim=-1).mean(dim=-1)        
+
+    pooled_all = real_tokens_all.mean(dim=1)                        
+    pooled_norm = F.normalize(pooled_all, dim=-1)
+    cos_sims = (pooled_norm[:-1] * pooled_norm[1:]).sum(dim=-1)   
+
+    layer_var = real_tokens_all.var(dim=-1).mean(dim=-1)            
+
+    seq_len = real_mask.sum().float().unsqueeze(0)                 
+
+    return torch.cat([layer_norms, cos_sims, layer_var, seq_len])
+
+    # ------------------------------------------------------------------
 
 
 def aggregation_and_feature_extraction(
